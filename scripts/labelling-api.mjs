@@ -5325,6 +5325,96 @@ export async function handle(req, res, url, root) {
     return;
   }
 
+  // --- Trained models (LS-Trainer runs) ---
+  if (method === "GET" && pathname === "/api/system/models-path") {
+    const db = await getDb(root);
+    const modelsPath = (await getSystemSetting(db, "models_base_path", "")) || "";
+    send(res, 200, { path: modelsPath });
+    return;
+  }
+
+  if (method === "POST" && pathname === "/api/system/models-path") {
+    const db = await getDb(root);
+    const user = await currentUser(db, req);
+    const admin = (await adminOpen(db, req)) || user?.admin === true || user?.username === "admin";
+    if (!admin) throw new HttpError(403, "Forbidden: Admin access required");
+    const body = await readBody(req).catch(() => ({}));
+    const newPath = typeof body.path === "string" ? body.path.trim() : "";
+    await setSystemSetting(db, "models_base_path", newPath);
+    send(res, 200, { success: true, path: newPath });
+    return;
+  }
+
+  if (method === "GET" && pathname === "/api/system/models-list") {
+    const db = await getDb(root);
+    const base = (await getSystemSetting(db, "models_base_path", "")) || "";
+    if (!base) {
+      send(res, 200, { models: [] });
+      return;
+    }
+    const resolved = path.resolve(base);
+    if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
+      send(res, 200, { models: [], error: "Path does not exist or is not a directory" });
+      return;
+    }
+    /** @type {Array<{relativePath: string, size: number, mtime: string}>} */
+    const models = [];
+    function walk(dir, rel) {
+      let entries;
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const ent of entries) {
+        const full = path.join(dir, ent.name);
+        const relPath = path.join(rel, ent.name);
+        if (ent.isDirectory()) {
+          walk(full, relPath);
+        } else if (ent.isFile() && ent.name.toLowerCase().endsWith(".onnx")) {
+          try {
+            const st = fs.statSync(full);
+            models.push({
+              relativePath: relPath.replace(/\\/g, "/"),
+              size: st.size,
+              mtime: st.mtime.toISOString(),
+            });
+          } catch {}
+        }
+      }
+    }
+    walk(resolved, "");
+    models.sort((a, b) => a.relativePath.localeCompare(b.relativePath));
+    send(res, 200, { models });
+    return;
+  }
+
+  if (method === "GET" && pathname === "/api/system/models-download") {
+    const db = await getDb(root);
+    const base = (await getSystemSetting(db, "models_base_path", "")) || "";
+    if (!base) throw new HttpError(400, "Models path not configured");
+    const urlObj = new URL(req.url || "", "http://localhost");
+    const rel = urlObj.searchParams.get("path") || "";
+    if (!rel || rel.includes("..")) throw new HttpError(400, "Invalid path");
+    const resolvedBase = path.resolve(base);
+    const full = path.resolve(resolvedBase, rel);
+    if (!full.startsWith(resolvedBase + path.sep) && full !== resolvedBase) {
+      throw new HttpError(400, "Path traversal blocked");
+    }
+    if (!fs.existsSync(full) || !fs.statSync(full).isFile()) {
+      throw new HttpError(404, "Model not found");
+    }
+    const stat = fs.statSync(full);
+    const filename = path.basename(full);
+    res.statusCode = 200;
+    res.setHeader("Content-Type", "application/octet-stream");
+    res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+    res.setHeader("Content-Length", String(stat.size));
+    res.setHeader("Cache-Control", "no-store");
+    fs.createReadStream(full).pipe(res);
+    return;
+  }
+
   if (method === "GET" && pathname === "/api/system/db-config") {
     const info = getDbConnectionInfo(root);
     send(res, 200, { info });
