@@ -45,6 +45,18 @@ export function ProjectProvider({
     return () => window.removeEventListener("partlab-projects", open);
   }, []);
 
+  useEffect(() => {
+    const onRename = (event: Event) => {
+      const detail = (event as CustomEvent<{ id?: number; name?: string }>).detail;
+      if (!detail || !Number.isInteger(detail.id) || typeof detail.name !== "string") return;
+      const id = detail.id;
+      const name = detail.name;
+      setCurrent((prev) => (prev && prev.id === id ? { ...prev, name } : prev));
+    };
+    window.addEventListener("partlab-project-renamed", onRename);
+    return () => window.removeEventListener("partlab-project-renamed", onRename);
+  }, []);
+
   const value = useMemo<ProjectValue>(
     () => ({
       current: current ?? null,

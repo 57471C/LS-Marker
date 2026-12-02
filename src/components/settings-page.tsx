@@ -41,6 +41,7 @@ import {
   deleteUser,
   downloadDatasetExport,
   duplicateProject,
+  renameProject,
   fetchAdmin,
   fetchAiSettings,
   fetchDbConfig,
@@ -270,6 +271,11 @@ export function SettingsPage() {
   const [adminPassword, setAdminPassword] = useState("");
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
+
+  const [projectToRename, setProjectToRename] = useState<Project | null>(null);
+  const [renameName, setRenameName] = useState("");
+  const [renameError, setRenameError] = useState<string | null>(null);
+  const [renaming, setRenaming] = useState(false);
 
   const [projectToDuplicate, setProjectToDuplicate] = useState<Project | null>(null);
   const [duplicateName, setDuplicateName] = useState("");
@@ -686,6 +692,32 @@ export function SettingsPage() {
     }
   }
 
+  function openRename(p: Project) {
+    setProjectToRename(p);
+    setRenameName(p.name);
+    setRenameError(null);
+  }
+
+  async function handleRenameProject() {
+    if (!projectToRename || renaming) return;
+    setRenaming(true);
+    setRenameError(null);
+    try {
+      const updated = await renameProject(projectToRename.id, renameName.trim());
+      setProjects(await fetchProjects());
+      window.dispatchEvent(
+        new CustomEvent("partlab-project-renamed", {
+          detail: { id: updated.id, name: updated.name },
+        }),
+      );
+      setProjectToRename(null);
+    } catch (err: unknown) {
+      setRenameError(err instanceof Error ? err.message : "Could not rename project");
+    } finally {
+      setRenaming(false);
+    }
+  }
+
   function openDuplicate(p: Project) {
     setProjectToDuplicate(p);
     setDuplicateName(defaultDuplicateName(p.name));
@@ -1057,6 +1089,13 @@ export function SettingsPage() {
                                     className="press h-5 px-1.5 rounded-[2px] border border-[#c8c8c8] bg-white hover:bg-[#f0f0f0] text-[#282828] text-[10px] disabled:opacity-40"
                                   >
                                     {syncingProjectId === p.id ? "Rescanning..." : "Rescan"}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => openRename(p)}
+                                    className="press h-5 px-1.5 rounded-[2px] border border-[#c8c8c8] bg-white hover:bg-[#f0f0f0] text-[#282828] text-[10px]"
+                                  >
+                                    Rename
                                   </button>
                                   <button
                                     type="button"
@@ -2441,6 +2480,64 @@ export function SettingsPage() {
           </div>
         ) : null}
       </div>
+
+      {projectToRename && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="rename-project-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+        >
+          <form
+            className="w-full max-w-sm rounded-[2px] border border-[#c8c8c8] bg-white p-4 shadow-none text-xs"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void handleRenameProject();
+            }}
+          >
+            <h3 id="rename-project-title" className="text-sm font-semibold text-[#282828]">
+              Rename project
+            </h3>
+            <p className="mt-2 text-[#707070] leading-relaxed">
+              The image folder stays <span className="font-mono">{projectToRename.folder}</span>.
+            </p>
+            <label className="mt-3 block">
+              <span className="text-[10px] uppercase font-bold text-[#707070]">Project name</span>
+              <input
+                required
+                autoFocus
+                maxLength={60}
+                value={renameName}
+                onChange={(event) => setRenameName(event.target.value)}
+                className="mt-1 w-full h-7 px-2 rounded-[2px] border border-[#c8c8c8] bg-white text-xs text-[#282828] outline-none focus:border-[#1473e6]"
+              />
+            </label>
+            {renameError && (
+              <p className="mt-2 text-red-700 bg-red-50 p-1.5 border border-red-200 rounded-[2px]">
+                {renameError}
+              </p>
+            )}
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={renaming}
+                onClick={() => setProjectToRename(null)}
+                className="press h-7 px-3 rounded-[2px] border border-[#c8c8c8] bg-white text-xs text-[#282828] disabled:opacity-40"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={renaming || !renameName.trim()}
+                className="press h-7 px-3 rounded-[2px] bg-[#1473e6] text-xs font-semibold text-white flex items-center gap-1 disabled:opacity-40"
+              >
+                {renaming ? <Loader2 className="size-3 animate-spin" /> : null}
+                <span>{renaming ? "Saving..." : "Save name"}</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {projectToDuplicate && (
         <div

@@ -118,7 +118,11 @@ export async function getDb(root) {
       const db = await getPgDb(root);
       await ensureDefaultProject(db, root);
       try {
-        await migrateDatabaseDimensions(db, "Database", false);
+        const dimensionsMigrated = await getSystemSetting(db, "dimensions_migrated", "0");
+        if (dimensionsMigrated !== "1") {
+          await migrateDatabaseDimensions(db, "Database", false);
+          await setSystemSetting(db, "dimensions_migrated", "1");
+        }
       } catch (err) {
         console.warn("[auto-migration] Dimension migration check skipped:", err.message);
       }
@@ -4015,6 +4019,23 @@ export async function duplicateProject(db, root, sourceId, name, folder) {
 }
 
 /**
+ * Rename a project. The image folder path is left unchanged.
+ * @param {any} db
+ * @param {number} id
+ * @param {unknown} name
+ */
+export async function renameProject(db, id, name) {
+  if (!Number.isInteger(id) || id <= 0) throw new HttpError(400, "Bad project id");
+  const cleanName = cleanText(name, "Project name", 60);
+  const existing = await db.prepare("SELECT id, name, folder FROM projects WHERE id = ?").get(id);
+  if (!existing) throw new HttpError(404, "Project not found");
+  if (existing.name !== cleanName) {
+    await db.prepare("UPDATE projects SET name = ? WHERE id = ?").run(cleanName, id);
+  }
+  return await db.prepare("SELECT id, name, folder FROM projects WHERE id = ?").get(id);
+}
+
+/**
  * @param {any} db
  * @param {string} root
  * @param {string} name
@@ -5383,6 +5404,15 @@ export async function handle(req, res, url, root) {
     const sourceId = Number(body.id ?? body.sourceId ?? body.projectId ?? body.project_id);
     const created = await duplicateProject(db, root, sourceId, body.name, body.folder);
     send(res, 200, { project: await publicProject(root, created, db) });
+    return;
+  }
+
+  if (method === "POST" && pathname === "/api/projects/rename") {
+    const db = await getDb(root);
+    const body = await readBody(req);
+    const id = Number(body.id ?? body.projectId ?? body.project_id);
+    const renamed = await renameProject(db, id, body.name);
+    send(res, 200, { project: await publicProject(root, renamed, db) });
     return;
   }
 
