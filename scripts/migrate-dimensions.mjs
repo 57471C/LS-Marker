@@ -483,13 +483,25 @@ export function parseLegacyDimensions(rawText, row = {}) {
 }
 
 /**
+ * True when a class already stores structured metrology and does not need parsing.
+ * @param {Record<string, any>} row
+ */
+function classHasStructuredDimensions(row) {
+  if (!row) return false;
+  if (row.thread || row.head_type) return true;
+  return ["length_mm", "af_mm", "height_mm", "od_mm", "id_mm", "thickness_mm", "width_mm"].some(
+    (key) => row[key] != null && row[key] !== "",
+  );
+}
+
+/**
  * Run migration on a database connection (Postgres adapter).
+ * Rows that already have structured metrology are left unchanged.
  * @param {any} db
  * @param {string} dbName
  * @param {boolean} dryRun
  */
 export async function migrateDatabaseDimensions(db, dbName = "database", dryRun = false) {
-  console.log(`\n=== Running Dimensions Migration on [${dbName}] (dryRun=${dryRun}) ===`);
   const rows = await db
     .prepare(
       `SELECT project_id, id, ic, des, part_type,
@@ -500,10 +512,11 @@ export async function migrateDatabaseDimensions(db, dbName = "database", dryRun 
     )
     .all();
 
-  console.log(`Found ${rows.length} class rows.`);
   let migratedCount = 0;
   let ambiguousCount = 0;
   let unsetCount = 0;
+  /** @type {string[]} */
+  const lines = [];
 
   const updateStmt = db.prepare(
     `UPDATE classes
@@ -514,6 +527,8 @@ export async function migrateDatabaseDimensions(db, dbName = "database", dryRun 
   );
 
   for (const row of rows) {
+    if (classHasStructuredDimensions(row)) continue;
+
     const rawText = row.dimensions;
     const result = parseLegacyDimensions(rawText, row);
 
@@ -524,7 +539,7 @@ export async function migrateDatabaseDimensions(db, dbName = "database", dryRun 
 
     if (result.status === "parsed") {
       migratedCount++;
-      console.log(
+      lines.push(
         `✓ [MIGRATED] Project ${row.project_id} #${row.id} (${row.ic}): "${rawText || ""}" -> "${result.canonicalText}"`,
       );
       if (!dryRun) {
@@ -548,7 +563,7 @@ export async function migrateDatabaseDimensions(db, dbName = "database", dryRun 
       }
     } else if (result.status === "ambiguous") {
       ambiguousCount++;
-      console.log(
+      lines.push(
         `? [AMBIGUOUS] Project ${row.project_id} #${row.id} (${row.ic}): Kept original text "${result.originalText}"`,
       );
       if (!dryRun && row.dimensions !== result.originalText) {
@@ -573,11 +588,16 @@ export async function migrateDatabaseDimensions(db, dbName = "database", dryRun 
     }
   }
 
-  console.log(`\nMigration Summary for [${dbName}]:`);
-  console.log(`- Total scanned: ${rows.length}`);
-  console.log(`- Migrated to structured metrology: ${migratedCount}`);
-  console.log(`- Ambiguous (original text kept for staff review): ${ambiguousCount}`);
-  console.log(`- Unset (no dimensions): ${unsetCount}\n`);
+  if (migratedCount > 0 || ambiguousCount > 0) {
+    console.log(`\n=== Running Dimensions Migration on [${dbName}] (dryRun=${dryRun}) ===`);
+    console.log(`Found ${rows.length} class rows.`);
+    for (const line of lines) console.log(line);
+    console.log(`\nMigration Summary for [${dbName}]:`);
+    console.log(`- Total scanned: ${rows.length}`);
+    console.log(`- Migrated to structured metrology: ${migratedCount}`);
+    console.log(`- Ambiguous (original text kept for staff review): ${ambiguousCount}`);
+    console.log(`- Unset (no dimensions): ${unsetCount}\n`);
+  }
 
   return { total: rows.length, migratedCount, ambiguousCount, unsetCount };
 }

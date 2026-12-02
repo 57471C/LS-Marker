@@ -474,6 +474,28 @@ export function createProject(name: string, folder: string): Promise<Project> {
     .then((data) => data.project);
 }
 
+/** Update a project name. The image folder stays the same. */
+export function renameProject(id: number, name: string): Promise<Project> {
+  return fetch(api("/api/projects/rename"), {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ id, name }),
+  })
+    .then((res) => asJson<{ project: Project }>(res))
+    .then((data) => data.project);
+}
+
+/** Copy classes and part types onto a new project path. Images are not copied. */
+export function duplicateProject(id: number, name: string, folder: string): Promise<Project> {
+  return fetch(api("/api/projects/duplicate"), {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ id, name, folder }),
+  })
+    .then((res) => asJson<{ project: Project }>(res))
+    .then((data) => data.project);
+}
+
 export function openProject(id: number): Promise<Project> {
   return fetch(api("/api/projects/open"), {
     method: "POST",
