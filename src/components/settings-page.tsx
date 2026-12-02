@@ -40,6 +40,7 @@ import {
   deleteProject,
   deleteUser,
   downloadDatasetExport,
+  duplicateProject,
   fetchAdmin,
   fetchAiSettings,
   fetchDbConfig,
@@ -73,6 +74,13 @@ import {
 import { useProject } from "@/lib/project";
 
 type SettingsTab = "projects" | "classes" | "export" | "database" | "ai" | "users";
+
+function defaultDuplicateName(name: string): string {
+  const suffix = " copy";
+  const trimmed = name.trim();
+  if (trimmed.length + suffix.length <= 60) return `${trimmed}${suffix}`;
+  return `${trimmed.slice(0, Math.max(0, 60 - suffix.length)).trimEnd()}${suffix}`;
+}
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -262,6 +270,13 @@ export function SettingsPage() {
   const [adminPassword, setAdminPassword] = useState("");
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
+
+  const [projectToDuplicate, setProjectToDuplicate] = useState<Project | null>(null);
+  const [duplicateName, setDuplicateName] = useState("");
+  const [duplicateFolder, setDuplicateFolder] = useState("");
+  const [duplicateError, setDuplicateError] = useState<string | null>(null);
+  const [duplicating, setDuplicating] = useState(false);
+  const directoryPickerRef = useRef<HTMLInputElement | null>(null);
 
   // Part Classes State
   const [partTypes, setPartTypes] = useState<PartTypeDefinition[] | null>(null);
@@ -671,6 +686,70 @@ export function SettingsPage() {
     }
   }
 
+  function openDuplicate(p: Project) {
+    setProjectToDuplicate(p);
+    setDuplicateName(defaultDuplicateName(p.name));
+    setDuplicateFolder("");
+    setDuplicateError(null);
+  }
+
+  function applyDuplicateFolder(folderPath: string) {
+    const cleaned = folderPath.trim().replace(/\\/g, "/").replace(/\/+$/, "");
+    if (cleaned) setDuplicateFolder(cleaned);
+  }
+
+  function onDirectoryPicked(event: React.ChangeEvent<HTMLInputElement>) {
+    const file = event.currentTarget.files?.[0] as (File & { path?: string }) | undefined;
+    event.currentTarget.value = "";
+    if (!file) return;
+    if (typeof file.path === "string" && file.path.trim()) {
+      const normalized = file.path.replace(/\\/g, "/");
+      const slash = normalized.lastIndexOf("/");
+      applyDuplicateFolder(slash > 0 ? normalized.slice(0, slash) : normalized);
+      return;
+    }
+    const top = file.webkitRelativePath.split(/[/\\]/)[0];
+    if (top) setDuplicateFolder((current) => current.trim() || top);
+  }
+
+  async function browseDuplicateFolder() {
+    const picker = (
+      window as Window & {
+        showDirectoryPicker?: () => Promise<{ name: string; path?: string }>;
+      }
+    ).showDirectoryPicker;
+    if (picker) {
+      try {
+        const handle = await picker();
+        if (typeof handle.path === "string" && handle.path.trim()) {
+          applyDuplicateFolder(handle.path);
+          return;
+        }
+        setDuplicateFolder((current) => current.trim() || handle.name);
+        return;
+      } catch (err: unknown) {
+        if (err instanceof DOMException && err.name === "AbortError") return;
+      }
+    }
+    directoryPickerRef.current?.click();
+  }
+
+  async function handleDuplicateProject() {
+    if (!projectToDuplicate || duplicating) return;
+    setDuplicating(true);
+    setDuplicateError(null);
+    try {
+      await duplicateProject(projectToDuplicate.id, duplicateName.trim(), duplicateFolder.trim());
+      const nextProjects = await fetchProjects();
+      setProjects(nextProjects);
+      setProjectToDuplicate(null);
+    } catch (err: unknown) {
+      setDuplicateError(err instanceof Error ? err.message : "Could not duplicate project");
+    } finally {
+      setDuplicating(false);
+    }
+  }
+
   async function handleDeleteProject() {
     if (!projectToDelete) return;
     setDeleting(true);
@@ -978,6 +1057,13 @@ export function SettingsPage() {
                                     className="press h-5 px-1.5 rounded-[2px] border border-[#c8c8c8] bg-white hover:bg-[#f0f0f0] text-[#282828] text-[10px] disabled:opacity-40"
                                   >
                                     {syncingProjectId === p.id ? "Rescanning..." : "Rescan"}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => openDuplicate(p)}
+                                    className="press h-5 px-1.5 rounded-[2px] border border-[#c8c8c8] bg-white hover:bg-[#f0f0f0] text-[#282828] text-[10px]"
+                                  >
+                                    Duplicate
                                   </button>
                                   <button
                                     type="button"
@@ -2355,6 +2441,106 @@ export function SettingsPage() {
           </div>
         ) : null}
       </div>
+
+      {projectToDuplicate && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="duplicate-project-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+        >
+          <form
+            className="w-full max-w-sm rounded-[2px] border border-[#c8c8c8] bg-white p-4 shadow-none text-xs"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void handleDuplicateProject();
+            }}
+          >
+            <h3 id="duplicate-project-title" className="text-sm font-semibold text-[#282828]">
+              Duplicate project
+            </h3>
+            <p className="mt-2 text-[#707070] leading-relaxed">
+              Classes and IC definitions are copied. Images are not.
+            </p>
+            <label className="mt-3 block">
+              <span className="text-[10px] uppercase font-bold text-[#707070]">Source project</span>
+              <input
+                readOnly
+                value={projectToDuplicate.name}
+                className="mt-1 w-full h-7 px-2 rounded-[2px] border border-[#c8c8c8] bg-[#f5f5f5] text-xs text-[#282828]"
+              />
+            </label>
+            <label className="mt-3 block">
+              <span className="text-[10px] uppercase font-bold text-[#707070]">
+                New project name
+              </span>
+              <input
+                required
+                autoFocus
+                maxLength={60}
+                value={duplicateName}
+                onChange={(event) => setDuplicateName(event.target.value)}
+                className="mt-1 w-full h-7 px-2 rounded-[2px] border border-[#c8c8c8] bg-white text-xs text-[#282828] outline-none focus:border-[#1473e6]"
+              />
+            </label>
+            <label className="mt-3 block">
+              <span className="text-[10px] uppercase font-bold text-[#707070]">New base path</span>
+              <div className="mt-1 flex items-center gap-1.5">
+                <input
+                  required
+                  spellCheck={false}
+                  value={duplicateFolder}
+                  placeholder="D:\photos\job-copy"
+                  onChange={(event) => setDuplicateFolder(event.target.value)}
+                  className="min-w-0 flex-1 h-7 px-2 rounded-[2px] border border-[#c8c8c8] bg-white font-mono text-xs text-[#282828] outline-none focus:border-[#1473e6]"
+                />
+                <button
+                  type="button"
+                  onClick={() => void browseDuplicateFolder()}
+                  className="press h-7 px-2 rounded-[2px] border border-[#c8c8c8] bg-white text-xs text-[#282828] hover:bg-[#f0f0f0]"
+                >
+                  Browse
+                </button>
+              </div>
+            </label>
+            <input
+              ref={(node) => {
+                directoryPickerRef.current = node;
+                node?.setAttribute("webkitdirectory", "");
+                node?.setAttribute("directory", "");
+              }}
+              type="file"
+              multiple
+              className="hidden"
+              tabIndex={-1}
+              onChange={onDirectoryPicked}
+            />
+            {duplicateError && (
+              <p className="mt-2 text-red-700 bg-red-50 p-1.5 border border-red-200 rounded-[2px]">
+                {duplicateError}
+              </p>
+            )}
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={duplicating}
+                onClick={() => setProjectToDuplicate(null)}
+                className="press h-7 px-3 rounded-[2px] border border-[#c8c8c8] bg-white text-xs text-[#282828] disabled:opacity-40"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={duplicating || !duplicateName.trim() || !duplicateFolder.trim()}
+                className="press h-7 px-3 rounded-[2px] bg-[#1473e6] text-xs font-semibold text-white flex items-center gap-1 disabled:opacity-40"
+              >
+                {duplicating ? <Loader2 className="size-3 animate-spin" /> : null}
+                <span>{duplicating ? "Duplicating..." : "Duplicate project"}</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* Delete Project Confirmation Modal */}
       {projectToDelete && (

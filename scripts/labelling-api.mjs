@@ -189,6 +189,20 @@ export const normalizePath = (p) => {
 };
 
 /**
+ * True when two project folders are the same path after normalization.
+ * Compares both the stored text and the path resolved against the app root.
+ * @param {string} root
+ * @param {string} a
+ * @param {string} b
+ */
+function sameProjectFolder(root, a, b) {
+  const left = normalizePath(a);
+  const right = normalizePath(b);
+  if (left && left === right) return true;
+  return normalizePath(path.resolve(root, a)) === normalizePath(path.resolve(root, b));
+}
+
+/**
  * Safe, zero-risk rescan and synchronization of project images.
  * @param {any} db
  * @param {string} root
@@ -3853,6 +3867,154 @@ async function requireProject(db, req) {
 }
 
 /**
+ * @param {unknown} value
+ * @param {string} fallback
+ */
+function storedJson(value, fallback) {
+  if (value == null) return fallback;
+  if (typeof value === "string") return value;
+  return JSON.stringify(value);
+}
+
+/**
+ * @param {unknown} value
+ */
+function storedBool(value) {
+  return value === true || value === 1 || value === "1" || value === "t" || value === "true";
+}
+
+/**
+ * @param {unknown} value
+ */
+function storedTime(value) {
+  if (value instanceof Date) return value.toISOString();
+  if (typeof value === "string" && value.trim()) return value;
+  return new Date().toISOString();
+}
+
+/**
+ * Copy classes and project-scoped part types onto a new project folder.
+ * Does not copy images, labels, claims, or files, and does not create the folder.
+ * Class `id` is the permanent kit index, so the copy keeps the source index.
+ * The new row is identified by the new project_id.
+ * @param {any} db
+ * @param {string} root
+ * @param {number} sourceId
+ * @param {unknown} name
+ * @param {unknown} folder
+ */
+export async function duplicateProject(db, root, sourceId, name, folder) {
+  if (!Number.isInteger(sourceId) || sourceId <= 0) {
+    throw new HttpError(400, "Bad project id");
+  }
+  const cleanName = cleanText(name, "Project name", 60);
+  const cleanFolder = normalizePath(cleanText(folder, "Base path", 1000));
+  if (!cleanFolder || cleanFolder === "." || cleanFolder === "./") {
+    throw new HttpError(400, "Base path is required");
+  }
+
+  const tx = db.transaction(async () => {
+    const source = await db
+      .prepare("SELECT id, name, folder FROM projects WHERE id = ?")
+      .get(sourceId);
+    if (!source) throw new HttpError(404, "Project not found");
+
+    const existing = await db.prepare("SELECT id, folder FROM projects").all();
+    for (const row of existing) {
+      if (sameProjectFolder(root, row.folder, cleanFolder)) {
+        throw new HttpError(409, "That folder is already a project");
+      }
+    }
+
+    const partTypes = await db
+      .prepare(
+        `SELECT id, name, fields, required_fields, display_format, length_rule, diameter_rule, note, archived, created_at
+         FROM part_types WHERE project_id = ? ORDER BY created_at ASC, id ASC`,
+      )
+      .all(sourceId);
+    const classes = await db
+      .prepare(
+        `SELECT id, ic, des, color, part_type,
+                thread, length_mm, head_type, af_mm, height_mm,
+                od_mm, id_mm, thickness_mm, width_mm, note, dimensions,
+                dim1_name, dim1_mm, dim2_name, dim2_mm, dim3_name, dim3_mm
+         FROM classes WHERE project_id = ? ORDER BY id ASC`,
+      )
+      .all(sourceId);
+
+    const info = await db
+      .prepare("INSERT INTO projects (name, folder, created_at) VALUES (?, ?, ?)")
+      .run(cleanName, cleanFolder, new Date().toISOString());
+    const newId = Number(info.lastInsertRowid);
+    if (!Number.isInteger(newId) || newId <= 0) {
+      throw new HttpError(500, "Could not create project");
+    }
+
+    const insertPartType = db.prepare(
+      `INSERT INTO part_types (
+         project_id, id, name, fields, required_fields, display_format,
+         length_rule, diameter_rule, note, archived, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    for (const partType of partTypes) {
+      await insertPartType.run(
+        newId,
+        partType.id,
+        partType.name,
+        storedJson(partType.fields, "[]"),
+        storedJson(partType.required_fields, "[]"),
+        partType.display_format ?? null,
+        partType.length_rule ?? null,
+        partType.diameter_rule ?? null,
+        partType.note ?? null,
+        storedBool(partType.archived),
+        storedTime(partType.created_at),
+      );
+    }
+
+    const insertClass = db.prepare(
+      `INSERT INTO classes (
+         project_id, id, ic, des, color,
+         part_type, thread, length_mm, head_type, af_mm, height_mm,
+         od_mm, id_mm, thickness_mm, width_mm, note, dimensions,
+         dim1_name, dim1_mm, dim2_name, dim2_mm, dim3_name, dim3_mm
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    for (const row of classes) {
+      await insertClass.run(
+        newId,
+        row.id,
+        row.ic,
+        row.des,
+        row.color ?? null,
+        row.part_type ?? null,
+        row.thread ?? null,
+        row.length_mm ?? null,
+        row.head_type ?? null,
+        row.af_mm ?? null,
+        row.height_mm ?? null,
+        row.od_mm ?? null,
+        row.id_mm ?? null,
+        row.thickness_mm ?? null,
+        row.width_mm ?? null,
+        row.note ?? null,
+        row.dimensions ?? null,
+        row.dim1_name ?? null,
+        row.dim1_mm ?? null,
+        row.dim2_name ?? null,
+        row.dim2_mm ?? null,
+        row.dim3_name ?? null,
+        row.dim3_mm ?? null,
+      );
+    }
+
+    return await db.prepare("SELECT id, name, folder FROM projects WHERE id = ?").get(newId);
+  });
+
+  return await tx();
+}
+
+/**
  * @param {any} db
  * @param {string} root
  * @param {string} name
@@ -5212,6 +5374,15 @@ export async function handle(req, res, url, root) {
     const project = await createProject(db, root, name, folder);
     writeCookie(res, "partlab_project", String(project.id), Math.floor(SESSION_MS / 1000));
     send(res, 200, { project: await publicProject(root, project, db) });
+    return;
+  }
+
+  if (method === "POST" && pathname === "/api/projects/duplicate") {
+    const db = await getDb(root);
+    const body = await readBody(req);
+    const sourceId = Number(body.id ?? body.sourceId ?? body.projectId ?? body.project_id);
+    const created = await duplicateProject(db, root, sourceId, body.name, body.folder);
+    send(res, 200, { project: await publicProject(root, created, db) });
     return;
   }
 
